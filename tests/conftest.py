@@ -78,3 +78,9 @@ def reference():
     if ref is None:
         pytest.skip("BOA_SRC not set: TotalSegmentator reference not available")
     return ref
+
+
+def pytest_collection_modifyitems(config, items):
+    """Run the tests with real torch/nnU-Net (test_streaming.py) before the BOA reference
+    tests, which install stub torch/nnU-Net modules for the rest of the session."""
+    items.sort(key=lambda item: 0 if item.fspath.basename == "test_streaming.py" else 1)

@@ -9,11 +9,13 @@ conda create -n boa_light python=3.11
 conda activate boa_light
 ```
 
-## 2. Give the environment its own pip and setuptools
+## 2. Give the environment its own pip, setuptools and git
 
 ```bash
-conda install pip setuptools
+conda install pip setuptools git
 ```
+
+(git is needed because BOA_light installs nnU-Net 2.9 directly from GitHub; see step 4.)
 
 Check that both `python` and `pip` now come from the environment, not the system:
 
@@ -52,6 +54,11 @@ python -m pip install --no-build-isolation ./
 python -m pip install --no-build-isolation "./[dicom]"           # DICOM folder input (SimpleITK, pydicom)
 python -m pip install --no-build-isolation "./[dicom,contrast]"  # + contrast phase prediction (boa-contrast)
 ```
+
+This also installs nnU-Net 2.9 from GitHub (it is not on PyPI yet). nnU-Net 2.9 brings the
+streaming inference BOA_light uses by default (Isensee et al. 2026, arXiv:2611.27630). If you
+already have another nnunetv2 version and want to keep it, install with `--no-deps` and the other
+dependencies yourself; BOA_light then falls back to the standard predictor and says so when it starts.
 
 To update to a newer version later, unpack it and reinstall with `--force-reinstall`
 (otherwise pip may keep the installed copy):

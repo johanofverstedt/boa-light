@@ -47,7 +47,9 @@ class Options:
     fast_export: bool = True  # argmax on the GPU (identical result, much faster)
     progress: bool = True  # print progress messages to stderr
     export_folds: bool = False  # also save the label map of every fold of ensemble models
-    tile_batch: int = 1  # >1: several sliding-window tiles per forward pass (opt-in, ~identical)
+    tile_batch: int = 1  # >1: several sliding-window tiles per forward pass (opt-in, ~identical; no streaming)
+    streaming: bool = True  # nnU-Net's streaming inference (less memory; boundary-level rounding differences)
+    fp32_ring: bool = False  # streaming: accumulate in float32 instead of float16 (closer to the exact path)
     resample_threads: int | None = None  # threads for (bit-identical) parallel resampling; None = all CPUs
     download: bool = True
     weights_root: Path | None = None
@@ -190,10 +192,15 @@ def analyze(
                 progress(f"Downloading weights for {len(missing)} network(s): {missing}")
             with _Timer(stats, "download_weights"):
                 weights.ensure(ids, opt.weights_root)
-        pool = ModelPool(opt.device, opt.weights_root, keep_loaded=opt.keep_models_loaded, tile_batch=opt.tile_batch)
+        pool = ModelPool(opt.device, opt.weights_root, keep_loaded=opt.keep_models_loaded, tile_batch=opt.tile_batch,
+                         streaming=opt.streaming, fp32_ring=opt.fp32_ring)
         pool.fast_export = opt.fast_export
         predict_fn = pool.predict
         stats["device"] = str(pool.device)
+        stats["streaming"] = pool.streaming
+        mode = (f"nnU-Net streaming inference ({'float32' if opt.fp32_ring else 'float16'} buffer)"
+                if pool.streaming else "standard nnU-Net predictor (identical to BOA)")  # fmt: skip
+        progress(f"Inference on {pool.device}: {mode}")
     current = {"name": "", "i": 0, "n": 0}
     base_predict = predict_fn
 

@@ -66,7 +66,16 @@ BOA_light runs everything in one process and reuses all shared work:
 * **No temporary files or process pools.** Images go to nnU-Net as arrays, not gzipped temporary
   NIfTIs, and no new process pools are started for each prediction.
 * **Networks stay loaded.** Each network is built and its checkpoint read only once.
-* **The argmax runs on the GPU.** nnU-Net moves the half-precision logits of the whole volume
+* **Streaming inference (default).** nnU-Net 2.9's streaming predictor (Isensee et al. 2026,
+  [arXiv:2611.27630](https://arxiv.org/abs/2611.27630)) fuses the sliding window, the resampling back
+  and the argmax into one pass over a thin slab of the image, so the classes × volume logits are never
+  held in memory. For many-class models this needs far less GPU and CPU memory and is faster (the paper
+  reports 1.8–2.3× for TotalSegmentator's five `total` networks). It is not bit-identical: labels can
+  differ at boundaries where two classes are nearly tied. The paper reports 0–3 differing voxels per scan
+  with a float32 buffer (`--fp32-ring`). In BOA_light's tests most differences come from the standard
+  predictor itself, which accumulates in float16: against a float64 reference, streaming is closer than
+  the standard path. `--no-streaming` gives output identical to BOA.
+* **The argmax runs on the GPU** (with `--no-streaming`). nnU-Net moves the half-precision logits of the whole volume
   (several GB for `total`) to the CPU for a numpy argmax. BOA_light takes the argmax on the GPU,
   which gives an identical result.
 * **CPU and GPU work overlap.** Preparation, resampling back, saving, BCA post-processing and
@@ -77,7 +86,7 @@ BOA_light runs everything in one process and reuses all shared work:
 * **Shared nnU-Net preprocessing for the five `total` networks.** nnU-Net's crop-to-nonzero step,
   which includes a full-volume hole filling, runs once instead of five times. Only the intensity
   normalisation differs per network.
-* **Opt-in tile batching** (`--tile-batch N`) runs several sliding-window tiles per network call.
+* **Opt-in tile batching** (`--tile-batch N`, with `--no-streaming`) runs several sliding-window tiles per network call.
   This can be faster on large GPUs. The results may differ from BOA in the last bits.
 * **Faster measurements.** Per-structure statistics are computed inside each label's bounding box,
   with identical values.
@@ -97,6 +106,11 @@ segmentations are voxel-identical, the measurement JSONs agree to about 1e-16, a
 are equal. On a 488×404×224 CT with the stand-in network, BOA's non-network overhead is 132 s and
 BOA_light's is 54 s on 2 CPU cores. The real gains on a GPU are expected to be larger, because the
 redundant network runs and the CPU argmax are gone too.
+
+These tests check everything except the network pass. The default streaming predictor changes how
+the network output is turned into labels (see above); `tests/test_streaming.py` compares it with the
+standard predictor on small random networks with real torch and nnU-Net. With `--no-streaming`, the
+whole run is identical to BOA.
 
 Intentional differences from BOA (bug fixes):
 
@@ -120,19 +134,23 @@ Developer tests (no torch needed): `pip install -e ".[test]" && pytest`. To incl
 tests, also set `BOA_SRC=/path/to/Body-and-Organ-Analysis` and optionally
 `TS_EXAMPLE_CT=/path/to/TotalSegmentator/tests/reference_files/example_ct.nii.gz`. The shared-preprocessing
 test also needs `NNUNET_SRC`, `ACVL_SRC` and `BG_SRC` (nnU-Net, acvl_utils and batchgenerators checkouts) and
-`BOA_LIGHT_WEIGHTS` with networks 291–295.
+`BOA_LIGHT_WEIGHTS` with networks 291–295. `tests/test_streaming.py` needs real torch and nnunetv2 >= 2.9
+(it is skipped otherwise).
 
 ## Options
 
 `boa-light run --help`. Key flags: `--device auto|cuda|cuda:1|cpu`, `--fast-total`, `--fast-bca`,
 `--crop-source rough|total`, `--export-folds` (also save each fold of the ensemble models to `folds/<model>_fold<k>.nii.gz`), `--bca-skip-body-parts` (skip the `body_parts` model; drops the
 "no extremities" BCA measurements and the L3 body axes), `--cnr-adjustment`, `--save-format nii.gz|nii|none`, `--threads N`, `--resample-threads N`, `--tile-batch N`, `-q/--quiet` (no progress messages),
-`--low-memory` (unload networks after use), `--no-fast-export` (nnU-Net's CPU argmax). Weights live in
+`--low-memory` (unload networks after use), `--no-streaming` (standard nnU-Net predictor, identical to BOA),
+`--fp32-ring` (streaming with a float32 buffer), `--no-fast-export` (nnU-Net's CPU argmax). Weights live in
 `$BOA_LIGHT_WEIGHTS`, `$TOTALSEG_WEIGHTS_PATH` or `~/.totalsegmentator/nnunet/results`.
 
 ## Citation
 
 Please cite BOA (Haubold et al., Invest. Radiol. 2023, doi:10.1097/RLI.0000000000001040),
 TotalSegmentator (Wasserthal et al., Radiol. AI 2023, doi:10.1148/ryai.230024) and nnU-Net
-(Isensee et al., Nat. Methods 2021, doi:10.1038/s41592-020-01008-z).
+(Isensee et al., Nat. Methods 2021, doi:10.1038/s41592-020-01008-z). With streaming inference (the
+default), also cite Isensee et al., "Segment Everything, Materialize Nothing: Exact Streaming Inference
+for Many-Class 3D Segmentation", arXiv:2611.27630 (2026), as nnU-Net asks.
 License: Apache-2.0 (see `LICENSE` and `NOTICE`).

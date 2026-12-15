@@ -17,7 +17,9 @@ classifiers = [
 ]
 dependencies = [
   "torch>=2.1",
-  "nnunetv2>=2.4,<2.9",
+  # nnU-Net 2.9 (streaming inference) is not on PyPI yet: the tested commit of its main branch.
+  # Any nnunetv2 >= 2.4 also works; without 2.9 BOA_light uses the standard predictor.
+  "nnunetv2 @ git+https://github.com/MIC-DKFZ/nnUNet.git@3a1662f86bc873a0ade7d4dc2c28778ad71b89bf",
   "numpy",
   "scipy",
   "nibabel>=4",

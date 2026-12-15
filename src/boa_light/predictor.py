@@ -43,6 +43,24 @@ def resolve_device(device: str = "auto"):
     return torch.device(device)
 
 
+def _nnunet_version() -> str:
+    try:
+        from importlib.metadata import version
+
+        return version("nnunetv2")
+    except Exception:  # pragma: no cover
+        return "unknown"
+
+
+def streaming_available() -> bool:
+    """True if the installed nnU-Net has the streaming predictor (nnunetv2 >= 2.9.0)."""
+    try:
+        import nnunetv2.inference.predict_streaming  # noqa: F401
+    except Exception:
+        return False
+    return True
+
+
 class ModelPool:
     """Lazily loads nnU-Net networks and keeps them for reuse."""
 
@@ -53,6 +71,8 @@ class ModelPool:
         keep_loaded: bool = True,
         tile_batch: int = 1,
         share_preprocessing: bool = True,
+        streaming: bool = True,
+        fp32_ring: bool = False,
     ):
         import torch
 
@@ -61,6 +81,15 @@ class ModelPool:
         self.keep_loaded = keep_loaded
         self.tile_batch = max(1, int(tile_batch))
         self.share_preprocessing = share_preprocessing
+        self.streaming = bool(streaming) and streaming_available()
+        if streaming and not self.streaming:
+            logger.warning(
+                "Streaming inference needs nnunetv2 >= 2.9.0 (installed: %s); using the exact BOA path instead. "
+                "See INSTALL.md to install nnU-Net 2.9.", _nnunet_version()
+            )  # fmt: skip
+        if self.streaming and self.tile_batch > 1:
+            logger.warning("--tile-batch only applies with --no-streaming; ignoring it.")
+        self.ring_dtype = torch.float32 if fp32_ring else torch.half
         self._predictors: dict[tuple, object] = {}
         self._lock = threading.Lock()
         if self.device.type == "cuda":
@@ -118,7 +147,7 @@ class ModelPool:
             deep_supervision=False,
         )
         network.load_state_dict(parameters[0])
-        predictor = nnUNetPredictor(
+        kwargs = dict(
             tile_step_size=step_size,
             use_gaussian=True,
             use_mirroring=False,  # TotalSegmentator/BOA never use test-time mirroring
@@ -128,6 +157,14 @@ class ModelPool:
             verbose_preprocessing=False,
             allow_tqdm=False,
         )
+        if self.streaming:
+            from nnunetv2.inference.predict_streaming import nnUNetPredictorStreaming
+
+            # compile=False: one image per network and run, where compiling does not pay off.
+            # The predictor's worker pools are only used for batches, never started here.
+            predictor = nnUNetPredictorStreaming(quiet=True, compile=False, **kwargs)
+        else:
+            predictor = nnUNetPredictor(**kwargs)
         predictor.manual_initialization(
             network.to(self.device),
             plans_manager,
@@ -141,7 +178,7 @@ class ModelPool:
             # Weights are already in the network; skip re-loading them on every call.
             predictor.list_of_parameters = [network.state_dict()]
         predictor.boa_light_folds = list(folds)
-        if self.tile_batch > 1:
+        if self.tile_batch > 1 and not self.streaming:
             _enable_tile_batching(predictor, self.tile_batch)
         logger.info("Loaded network %s (folds %s) on %s", task_id, list(folds), self.device)
         return predictor
@@ -193,6 +230,9 @@ class ModelPool:
         array = np.ascontiguousarray(data.transpose(2, 1, 0))[None]
         spacing = [float(s) for s in img.header.get_zooms()[:3]][::-1]
         if return_folds and len(predictor.list_of_parameters) > 1:
+            # Per-fold label maps (--export-folds) need each fold's logits: the exact path.
+            if hasattr(predictor, "restore_head"):
+                predictor.restore_head()  # streaming predictor: give the network its output layer back
             seg, fold_segs = self._predict_with_folds(predictor, array, spacing)
             self.release(task_id)
 
@@ -201,6 +241,15 @@ class ModelPool:
 
             return back(seg), {f: back(x) for f, x in zip(predictor.boa_light_folds, fold_segs)}
         seg = None
+        if self.streaming:
+            # Sliding window, resampling back and argmax in one pass over a thin slab (fold
+            # ensembles included); the (classes x volume) logits are never materialized.
+            seg = predictor.predict_single_npy_array_streaming(
+                array, {"spacing": spacing}, ring_dtype=self.ring_dtype
+            )
+            self.release(task_id)
+            out = np.asarray(seg).transpose(2, 1, 0).astype(np.uint8)
+            return (out, None) if return_folds else out
         if self.fast_export and len(predictor.list_of_parameters) == 1 and self.device.type != "cpu":
             try:
                 seg = self._predict_argmax_on_device(predictor, array, spacing)
