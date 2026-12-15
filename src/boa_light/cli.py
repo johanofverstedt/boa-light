@@ -19,6 +19,7 @@ def _run(args) -> int:
         measurements=args.measurements,
         device=args.device,
         fast_total=args.fast_total,
+        total_single=args.total_single,
         fast_bca=args.fast_bca,
         crop_source=args.crop_source,
         cnr_adjustment=args.cnr_adjustment,
@@ -51,9 +52,26 @@ def _download(args) -> int:
         ids = list(dict.fromkeys(ids + networks_for(tasks, False)))
     print(f"Weights directory: {weights.weights_dir()}")
     for tid in ids:
+        if not NETWORKS[tid].url:
+            state = "present" if weights.is_available(tid) else "not downloadable, see 'boa-light import-weights'"
+            print(f"  {tid:4d} {NETWORKS[tid].folder}: {state}")
+            continue
         state = "present" if weights.is_available(tid) else "downloading"
         print(f"  {tid:4d} {NETWORKS[tid].folder}: {state}")
         weights.download(tid)
+    return 0
+
+
+def _import_weights(args) -> int:
+    from boa_light import weights
+
+    found = weights.import_zip(args.zip)
+    if not found:
+        print(f"{args.zip} contains no complete weights of a network BOA_light knows "
+              f"(expected a folder such as {NETWORKS[839].folder}/).", file=sys.stderr)  # fmt: skip
+        return 1
+    for tid in found:
+        print(f"Imported network {tid} ({NETWORKS[tid].folder}) into {weights.weights_dir()}")
     return 0
 
 
@@ -66,7 +84,8 @@ def _list(_args) -> int:
         print(f"  {name:28s} {t.description}")
     print(f"\nWeights directory: {weights.weights_dir()}")
     for tid, net in NETWORKS.items():
-        print(f"  {tid:4d} {'[x]' if weights.is_available(tid) else '[ ]'} {net.folder}")
+        note = "" if net.url else "  (import with 'boa-light import-weights')"
+        print(f"  {tid:4d} {'[x]' if weights.is_available(tid) else '[ ]'} {net.folder}{note}")
     return 0
 
 
@@ -91,6 +110,7 @@ RUN_EXAMPLES = """examples:
   boa-light run ct.nii.gz out/ --fast-bca --crop-source total
                                                        fastest full run
   boa-light run ct.nii.gz out/ --no-streaming          output identical to BOA (more memory)
+  boa-light run ct.nii.gz out/ --total-single          one 117-class model for total (import its weights first)
 
 outputs (in OUTPUT): <model>.nii.gz label images (+ tissues.nii.gz with bca);
   with --measurements also ct_pfav.nii.gz, total-measurements.json, bca-measurements.json,
@@ -110,11 +130,12 @@ def build_parser() -> argparse.ArgumentParser:
         epilog="commands:\n"
         "  boa-light run --help        options for analysing a CT\n"
         "  boa-light download --help   pre-fetch model weights\n"
+        "  boa-light import-weights F  install manually downloaded weights (e.g. for --total-single)\n"
         "  boa-light list              models and installed weights\n\n" + _models_help(),
     )
     p.add_argument("--version", action="version", version=f"boa-light {__version__}")
     p.add_argument("-v", "--verbose", action="store_true", help="detailed log output")
-    sub = p.add_subparsers(dest="command", required=True, metavar="{run,download,list}")
+    sub = p.add_subparsers(dest="command", required=True, metavar="{run,download,import-weights,list}")
 
     # ------------------------------------------------------------------ run
     r = sub.add_parser(
@@ -166,6 +187,13 @@ def build_parser() -> argparse.ArgumentParser:
     )  # fmt: skip
     g.add_argument("--fast-total", action="store_true",
                    help="use the single 3 mm TotalSegmentator model instead of the five 1.5 mm models")
+    g.add_argument(
+        "--total-single", action="store_true",
+        help="segment 'total' with one model for all 117 classes (network 839) instead of the five part "
+        "models; several times faster with streaming (Isensee et al. 2026). The weights are not downloaded "
+        "automatically: get the zip file and run 'boa-light import-weights FILE.zip' first. Different "
+        "model, so the labels differ from BOA",
+    )  # fmt: skip
     g.add_argument("--fast-bca", action="store_true",
                    help="use fold 0 only instead of the 5-fold ensembles for body_parts/body_regions")
     g.add_argument(
@@ -227,6 +255,14 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--bca-skip-body-parts", action="store_true", help="do not fetch the body_parts model")
     d.add_argument("--everything", action="store_true", help="fetch every supported network")
     d.set_defaults(func=_download)
+
+    # ------------------------------------------------------- import-weights
+    iw = sub.add_parser(
+        "import-weights", help="install manually downloaded weights (e.g. the single 'total' model)",
+        description="Unpack a weights zip file (with one or more Dataset... folders) into the weights directory.",
+    )  # fmt: skip
+    iw.add_argument("zip", type=Path, help="the downloaded .zip file")
+    iw.set_defaults(func=_import_weights)
 
     # ----------------------------------------------------------------- list
     ls = sub.add_parser("list", help="list models and installed weights")

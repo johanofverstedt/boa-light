@@ -24,6 +24,8 @@ class Network:
     trainer: str
     plans: str = "nnUNetPlans"
     configuration: str = "3d_fullres"
+    # Output labels are mapped by name (from the model's dataset.json) onto this class map.
+    relabel_to: str | None = None
 
 
 NETWORKS: dict[int, Network] = {
@@ -49,6 +51,9 @@ NETWORKS: dict[int, Network] = {
         Network(297, "Dataset297_TotalSegmentator_total_3mm_1559subj",
                 f"{TS_URL}/v2.0.0-weights/Dataset297_TotalSegmentator_total_3mm_1559subj.zip",
                 "nnUNetTrainer_4000epochs_NoMirroring"),
+        # The 117 "total" classes in one model (Isensee et al. 2026, arXiv:2611.27630).
+        # Not downloadable yet: import with "boa-light import-weights <zip>".
+        Network(839, "Dataset839_TotalSegmentator_single_model", "", "nnUNetTrainer", relabel_to="total"),
         Network(298, "Dataset298_TotalSegmentator_total_6mm_1559subj",
                 f"{TS_URL}/v2.0.0-weights/Dataset298_TotalSegmentator_total_6mm_1559subj.zip",
                 "nnUNetTrainer_4000epochs_NoMirroring"),
@@ -142,6 +147,21 @@ TASKS: dict[str, Task] = {
 TOTAL_FAST = Task("total", "total", (297,), resample=(3.0, 3.0, 3.0),
                   description="TotalSegmentator fast (3 mm)")  # fmt: skip
 
+# "total" with --total-single: one model for all 117 classes, given the image at its own
+# spacing (nnU-Net resamples it to the model spacing and the logits back, as in TotalSegmentator's
+# "total_single" task)
+TOTAL_SINGLE = Task("total", "total", (839,), resample=None, step_size=0.8,
+                    description="TotalSegmentator, 117 structures in one model")  # fmt: skip
+
+
+def total_task(fast_total: bool = False, total_single: bool = False) -> Task:
+    if fast_total and total_single:
+        raise ValueError("--fast-total and --total-single cannot be combined")
+    if total_single:
+        return TOTAL_SINGLE
+    return TOTAL_FAST if fast_total else TASKS["total"]
+
+
 # User facing model names. "bca" expands to total + body_parts + body_regions + tissues.
 SELECTABLE = ["total", "bca", "body_parts", "body_regions"] + [
     n for n, t in TASKS.items() if t.crop is not None
@@ -186,10 +206,11 @@ def resolve_models(spec: str | list[str] | None, bca_skip_body_parts: bool = Fal
     return tasks, run_bca
 
 
-def networks_for(tasks: list[str], fast_total: bool = False, crop_source: str = "rough") -> list[int]:
+def networks_for(tasks: list[str], fast_total: bool = False, crop_source: str = "rough",
+                 total_single: bool = False) -> list[int]:
     ids: list[int] = []
     for name in tasks:
-        task = TOTAL_FAST if (name == "total" and fast_total) else TASKS[name]
+        task = total_task(fast_total, total_single) if name == "total" else TASKS[name]
         ids.extend(task.task_ids)
     needs_rough = any(TASKS[n].crop for n in tasks) and not (crop_source == "total" and "total" in tasks)
     if needs_rough:

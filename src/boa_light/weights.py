@@ -69,6 +69,11 @@ def download(task_id: int, root: Path | None = None, force: bool = False) -> Pat
     folder = model_folder(net, root)
     if not force and is_available(task_id, root):
         return folder
+    if not net.url:
+        raise RuntimeError(
+            f"The weights of network {task_id} ({net.folder}) cannot be downloaded automatically. "
+            f"Download the zip file yourself and run: boa-light import-weights <file.zip>"
+        )  # fmt: skip
     root.mkdir(parents=True, exist_ok=True)
     logger.info("Downloading weights for task %s (%s)", task_id, net.folder)
     with tempfile.TemporaryDirectory(dir=root, prefix=".download_") as tmp:
@@ -90,6 +95,33 @@ def download(task_id: int, root: Path | None = None, force: bool = False) -> Pat
     if not is_available(task_id, root):
         raise RuntimeError(f"Weights for task {task_id} incomplete after download: {folder}")
     return folder
+
+
+def import_zip(zip_path: Path, root: Path | None = None) -> list[int]:
+    """Unpack manually downloaded weights (a zip with one or more ``Dataset...`` folders).
+
+    Returns the ids of the known networks that are complete afterwards.
+    """
+    root = root or weights_dir()
+    root.mkdir(parents=True, exist_ok=True)
+    by_folder = {net.folder: tid for tid, net in NETWORKS.items()}
+    found: list[int] = []
+    with tempfile.TemporaryDirectory(dir=root, prefix=".import_") as tmp:
+        with zipfile.ZipFile(zip_path) as zf:
+            for member in zf.namelist():  # guard against path traversal
+                if Path(member).is_absolute() or ".." in Path(member).parts:
+                    raise RuntimeError(f"Refusing to extract unsafe path {member!r}")
+            zf.extractall(tmp)
+        for src in sorted(Path(tmp).rglob("Dataset*")):
+            if not src.is_dir() or src.name not in by_folder:
+                continue
+            dst = root / src.name
+            if dst.exists():
+                shutil.rmtree(dst)
+            shutil.move(str(src), dst)
+            if is_available(by_folder[src.name], root):
+                found.append(by_folder[src.name])
+    return found
 
 
 def ensure(task_ids: list[int], root: Path | None = None) -> None:

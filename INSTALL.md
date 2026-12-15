@@ -81,6 +81,9 @@ boa-light download          # ~5 GB; reuses ~/.totalsegmentator/nnunet/results i
 boa-light list              # shows models and which weights are installed
 ```
 
+The single 117-class `total` model (`--total-single`) is not downloaded automatically; see the README.
+Install its zip file with `boa-light import-weights FILE.zip`.
+
 To keep the weights somewhere else, set `export BOA_LIGHT_WEIGHTS=/path/to/weights` (or
 TotalSegmentator's `TOTALSEG_WEIGHTS_PATH`) before downloading and running.
 

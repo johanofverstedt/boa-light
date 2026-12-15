@@ -61,6 +61,36 @@ def streaming_available() -> bool:
     return True
 
 
+def _relabel_lut(net, dataset_json: dict) -> np.ndarray | None:
+    """Lookup table from the network's label ids to ``net.relabel_to``'s ids, matched by name.
+
+    Used for the single 117-class "total" model, whose label numbering comes from its own
+    dataset.json. Classes without a counterpart become background (with a warning).
+    """
+    if net.relabel_to is None:
+        return None
+    from boa_light.class_maps import class_map
+
+    target = {name: idx for idx, name in class_map[net.relabel_to].items()}
+    lut = np.zeros(256, dtype=np.uint8)
+    unknown = []
+    for name, idx in dataset_json["labels"].items():
+        if not isinstance(idx, int) or idx == 0:
+            continue  # background, or region-based labels (not supported here)
+        if name in target:
+            lut[idx] = target[name]
+        else:
+            unknown.append(name)
+    missing = sorted(set(target) - set(dataset_json["labels"]))
+    if unknown:
+        logger.warning("Network %s: classes not in the '%s' map are dropped: %s",
+                       net.task_id, net.relabel_to, ", ".join(sorted(unknown)))  # fmt: skip
+    if missing:
+        logger.warning("Network %s does not predict these '%s' classes: %s",
+                       net.task_id, net.relabel_to, ", ".join(missing))  # fmt: skip
+    return lut
+
+
 class ModelPool:
     """Lazily loads nnU-Net networks and keeps them for reuse."""
 
@@ -178,6 +208,7 @@ class ModelPool:
             # Weights are already in the network; skip re-loading them on every call.
             predictor.list_of_parameters = [network.state_dict()]
         predictor.boa_light_folds = list(folds)
+        predictor.boa_light_lut = _relabel_lut(net, dataset_json)
         if self.tile_batch > 1 and not self.streaming:
             _enable_tile_batching(predictor, self.tile_batch)
         logger.info("Loaded network %s (folds %s) on %s", task_id, list(folds), self.device)
@@ -219,11 +250,18 @@ class ModelPool:
             if shared_input and self.share_preprocessing else None
         )  # fmt: skip
         try:
-            return self._predict(task_id, predictor, img, return_folds)
+            result = self._predict(task_id, predictor, img, return_folds)
         finally:
             _CROP_CACHE["key"] = None
             if not shared_input:
                 _CROP_CACHE["entry"] = None
+        lut = predictor.boa_light_lut
+        if lut is None:
+            return result
+        if not return_folds:
+            return lut[result]
+        seg, fold_segs = result
+        return lut[seg], (None if fold_segs is None else {f: lut[x] for f, x in fold_segs.items()})
 
     def _predict(self, task_id, predictor, img, return_folds):
         data = np.asanyarray(img.dataobj).astype(np.float32, copy=False)

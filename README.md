@@ -51,6 +51,30 @@ Outputs with `--measurements`: `ct_pfav.nii.gz`, `vertebrae.json`, `output.xlsx`
 `bca-slice-measurements_no_ext`), and `boa_light_stats.json` with timings. Contrast phase prediction runs
 if the optional `boa-contrast` package is installed (`pip install "boa-light[contrast]"`).
 
+## One model for all of `total` (`--total-single`, optional)
+
+`--total-single` replaces the five 1.5 mm `total` part models with a single network for all 117
+classes (network 839, `Dataset839_TotalSegmentator_single_model`), from Isensee et al. 2026
+([arXiv:2611.27630](https://arxiv.org/abs/2611.27630)). Together with streaming inference, the paper
+reports it as several times faster end to end than the five part models, with equal or slightly better
+segmentations. The image goes to it at its own spacing; nnU-Net resamples it to the model spacing and
+the logits back, as in TotalSegmentator's `total_single` task. Its labels are mapped by name onto the
+usual `total` label ids, so `total.nii.gz`, the crops and the BCA work as before. It is a different
+model, so the labels differ from BOA's.
+
+The weights are not downloaded automatically. At the time of writing they are only available from a
+temporary link given in the paper (<https://hub.dkfz.de/s/AYdkSQ75Yysqsid>), with their own license (see
+the README in the zip); an official TotalSegmentator release is announced. Install the zip once, then use
+the flag:
+
+```bash
+boa-light import-weights total_single_weights.zip
+boa-light run ct.nii.gz out/ --total-single
+```
+
+`import-weights` looks for a `Dataset839_TotalSegmentator_single_model/` folder in the zip. It has been
+tested with tiny stand-in weights only, not with the real release.
+
 ## What makes it faster
 
 BOA calls TotalSegmentator once per model, and each call starts again from the file on disk.
@@ -139,7 +163,7 @@ test also needs `NNUNET_SRC`, `ACVL_SRC` and `BG_SRC` (nnU-Net, acvl_utils and b
 
 ## Options
 
-`boa-light run --help`. Key flags: `--device auto|cuda|cuda:1|cpu`, `--fast-total`, `--fast-bca`,
+`boa-light run --help`. Key flags: `--device auto|cuda|cuda:1|cpu`, `--fast-total`, `--total-single`, `--fast-bca`,
 `--crop-source rough|total`, `--export-folds` (also save each fold of the ensemble models to `folds/<model>_fold<k>.nii.gz`), `--bca-skip-body-parts` (skip the `body_parts` model; drops the
 "no extremities" BCA measurements and the L3 body axes), `--cnr-adjustment`, `--save-format nii.gz|nii|none`, `--threads N`, `--resample-threads N`, `--tile-batch N`, `-q/--quiet` (no progress messages),
 `--low-memory` (unload networks after use), `--no-streaming` (standard nnU-Net predictor, identical to BOA),

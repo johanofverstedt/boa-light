@@ -22,7 +22,7 @@ from boa_light.bca import body_region_flags, compute_bca_measurements, postproce
 from boa_light.imaging import lps_shape_spacing, set_resample_workers
 from boa_light.engine import ImageContext, PredictFn, Prepared, SegmentationEngine, roi_mask
 from boa_light.measurements import compute_measurements, segmentator_metrics
-from boa_light.models import CROP_TASKS, ROUGH, TASKS, TOTAL_FAST, networks_for, resolve_models
+from boa_light.models import CROP_TASKS, ROUGH, TASKS, networks_for, resolve_models, total_task
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +33,7 @@ class Options:
     measurements: bool = False  # False: only label images. True: also JSON/Excel reports (BOA outputs)
     device: str = "auto"
     fast_total: bool = False
+    total_single: bool = False  # one 117-class model for "total" (imported weights, network 839)
     fast_bca: bool = False
     crop_source: str = "rough"  # "rough" (identical to BOA) | "total" (no extra model)
     cnr_adjustment: bool = False
@@ -130,6 +131,7 @@ def analyze(
     stats = res.stats
     t_start = time.perf_counter()
     tasks, run_bca = resolve_models(opt.models, opt.bca_skip_body_parts)
+    total_task(opt.fast_total, opt.total_single)  # rejects --fast-total with --total-single early
     stats.update(
         {
             "boa_light_version": __version__,
@@ -138,6 +140,7 @@ def analyze(
             "models": tasks,
             "bca": run_bca,
             "fast_total": opt.fast_total,
+            "total_single": opt.total_single,
             "fast_bca": opt.fast_bca,
             "crop_source": opt.crop_source,
         }
@@ -183,7 +186,7 @@ def analyze(
         from boa_light import weights
         from boa_light.predictor import ModelPool
 
-        ids = networks_for(tasks, opt.fast_total, opt.crop_source)
+        ids = networks_for(tasks, opt.fast_total, opt.crop_source, opt.total_single)
         if opt.download:
             from boa_light.weights import is_available
 
@@ -215,7 +218,7 @@ def analyze(
     engine = SegmentationEngine(ctx, predict_with_progress)
 
     def task_obj(name):
-        return TOTAL_FAST if (name == "total" and opt.fast_total) else TASKS[name]
+        return total_task(opt.fast_total, opt.total_single) if name == "total" else TASKS[name]
 
     crop_tasks = [n for n in tasks if n in CROP_TASKS]
     use_total_crop = opt.crop_source == "total" and "total" in tasks

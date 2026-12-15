@@ -7,6 +7,7 @@ Skipped without torch or without nnunetv2 >= 2.9.
 """
 
 import types
+from pathlib import Path
 
 import nibabel as nib
 import numpy as np
@@ -118,3 +119,77 @@ def test_falls_back_without_streaming(weights, monkeypatch):
     assert not pool.streaming
     exact = ModelPool("cpu", weights, streaming=False).predict(291, _img((1.5,) * 3), folds=(0,), step_size=0.5)
     np.testing.assert_array_equal(pool.predict(291, _img((1.5,) * 3), folds=(0,), step_size=0.5), exact)
+
+
+# --------------------------------------------------------------------------- #
+# --total-single: one 117-class "total" model (network 839), labels mapped by name
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture(scope="module")
+def single_weights(tmp_path_factory):
+    """A tiny network 839 whose dataset.json numbers the total classes in reverse order."""
+    from boa_light.class_maps import class_map
+
+    root = tmp_path_factory.mktemp("single")
+    names = [class_map["total"][i] for i in sorted(class_map["total"], reverse=True)]
+    make_model_folder(model_folder(NETWORKS[839], root), len(names) + 1, folds=(0,), label_names=names)
+    return root, names
+
+
+def test_total_single_labels_mapped_by_name(single_weights):
+    from boa_light.class_maps import class_map
+
+    root, names = single_weights
+    img = _img((1.2, 1.2, 2.5))  # not the model spacing: nnU-Net resamples, streaming resamples back
+    seg = ModelPool("cpu", root).predict(839, img, folds=(0,), step_size=0.8)
+    pool_raw = ModelPool("cpu", root)
+    pool_raw.get(839, (0,), 0.8).boa_light_lut = None  # the network's own label ids
+    inv = {n: i for i, n in class_map["total"].items()}
+    expected = np.zeros(256, dtype=np.uint8)
+    for model_id, name in enumerate(names, start=1):
+        expected[model_id] = inv[name]
+    np.testing.assert_array_equal(seg, expected[pool_raw.predict(839, img, folds=(0,), step_size=0.8)])
+    assert set(np.unique(seg)) - {0} <= set(class_map["total"])
+
+
+def test_total_single_pipeline(single_weights, tmp_path):
+    from boa_light.pipeline import Options, analyze
+
+    root, _ = single_weights
+    src = tmp_path / "ct.nii.gz"
+    nib.save(_synthetic_ct(), src)
+    res = analyze(src, tmp_path / "out", Options(models="total", total_single=True, device="cpu", download=False,
+                                                 weights_root=root, progress=False))  # fmt: skip
+    seg = res.segmentations["total"]
+    assert seg.shape == _synthetic_ct().shape
+    assert (tmp_path / "out" / "total.nii.gz").is_file()
+    assert res.stats["total_single"] and res.stats["streaming"]
+
+
+def test_total_single_rejects_fast_total():
+    from boa_light.pipeline import Options, analyze
+
+    with pytest.raises(ValueError, match="cannot be combined"):
+        analyze(_synthetic_ct(), None, Options(models="total", total_single=True, fast_total=True))
+
+
+def test_import_weights_zip(single_weights, tmp_path):
+    import shutil
+    import zipfile
+
+    from boa_light import weights
+
+    root, _ = single_weights
+    zpath = tmp_path / "w.zip"
+    src = root / NETWORKS[839].folder
+    with zipfile.ZipFile(zpath, "w") as zf:
+        for f in src.rglob("*"):
+            zf.write(f, Path("release") / f.relative_to(root))
+    target = tmp_path / "weights"
+    assert not weights.is_available(839, target)
+    assert weights.import_zip(zpath, target) == [839]
+    assert weights.is_available(839, target)
+    with pytest.raises(RuntimeError, match="import-weights"):
+        weights.download(839, tmp_path / "empty")
+    shutil.rmtree(target)
