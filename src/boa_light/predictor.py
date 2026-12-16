@@ -192,7 +192,11 @@ class ModelPool:
 
             # compile=False: one image per network and run, where compiling does not pay off.
             # The predictor's worker pools are only used for batches, never started here.
-            predictor = nnUNetPredictorStreaming(quiet=True, compile=False, **kwargs)
+            # expandable_segments=False: nnU-Net would switch PyTorch's CUDA allocator to
+            # expandable segments, which queries NVML for peer-to-peer access and crashes
+            # ("NVML_SUCCESS == ... nvmlInit_v2_() INTERNAL ASSERT FAILED") where NVML cannot be
+            # initialised. Set PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True to use it anyway.
+            predictor = nnUNetPredictorStreaming(quiet=True, compile=False, expandable_segments=False, **kwargs)
         else:
             predictor = nnUNetPredictor(**kwargs)
         predictor.manual_initialization(
