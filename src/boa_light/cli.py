@@ -35,7 +35,7 @@ def _run(args) -> int:
         progress=not args.quiet,
         export_folds=args.export_folds,
         tile_batch=args.tile_batch,
-        streaming=not args.no_streaming,
+        streaming=args.streaming,
         fp32_ring=args.fp32_ring,
         resample_threads=args.resample_threads,
     )
@@ -109,7 +109,7 @@ RUN_EXAMPLES = """examples:
   boa-light run ct.nii.gz out/ -m total --fast-total   quick 3 mm TotalSegmentator only
   boa-light run ct.nii.gz out/ --fast-bca --crop-source total
                                                        fastest full run
-  boa-light run ct.nii.gz out/ --no-streaming          output identical to BOA (more memory)
+  boa-light run ct.nii.gz out/ --streaming             less GPU memory (labels can differ at a few voxels)
   boa-light run ct.nii.gz out/ --total-single          one 117-class model for total (import its weights first)
 
 outputs (in OUTPUT): <model>.nii.gz label images (+ tissues.nii.gz with bca);
@@ -170,19 +170,21 @@ def build_parser() -> argparse.ArgumentParser:
     )  # fmt: skip
 
     g = r.add_argument_group(
-        "speed / accuracy trade-offs (default: BOA's models and geometry, with streaming inference)"
+        "speed / accuracy trade-offs (default: identical to BOA)"
     )
     g.add_argument(
-        "--no-streaming", action="store_true",
-        help="use nnU-Net's standard predictor instead of its streaming inference (nnunetv2 >= 2.9; "
-        "Isensee et al. 2026, arXiv:2611.27630). Streaming fuses the sliding window, resampling and argmax "
-        "into one pass over a thin slab, so the classes x volume logits are never held in memory: much less "
-        "GPU/CPU memory and faster. Its labels match the standard predictor up to floating-point rounding "
-        "(a few voxels at label boundaries). --no-streaming gives output identical to BOA",
+        "--streaming", action="store_true",
+        help="use nnU-Net's streaming inference (nnunetv2 >= 2.9; Isensee et al. 2026, arXiv:2611.27630) "
+        "instead of the standard predictor. It fuses the sliding window, resampling and argmax into one pass "
+        "over a thin slab, so the classes x volume logits are never held in memory: much less GPU memory for "
+        "large scans and many-class models, about the same speed for BOA's models. Labels match the standard "
+        "predictor up to floating-point rounding (a few voxels at label boundaries). Always on with "
+        "--total-single",
     )  # fmt: skip
+    g.add_argument("--no-streaming", action="store_true", help=argparse.SUPPRESS)  # default since 0.22
     g.add_argument(
         "--fp32-ring", action="store_true",
-        help="streaming: accumulate the sliding-window predictions in float32 instead of float16 "
+        help="with --streaming: accumulate the sliding-window predictions in float32 instead of float16 "
         "(fewer differing voxels, about twice the buffer memory)",
     )  # fmt: skip
     g.add_argument("--fast-total", action="store_true",
@@ -190,7 +192,7 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument(
         "--total-single", action="store_true",
         help="segment 'total' with one model for all 117 classes (network 839) instead of the five part "
-        "models; several times faster with streaming (Isensee et al. 2026). The weights are not downloaded "
+        "models; several times faster (Isensee et al. 2026; turns on --streaming). The weights are not downloaded "
         "automatically: get the zip file and run 'boa-light import-weights FILE.zip' first. Different "
         "model, so the labels differ from BOA",
     )  # fmt: skip
@@ -205,7 +207,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     g.add_argument(
         "--tile-batch", type=int, default=1, metavar="N",
-        help="with --no-streaming: run N sliding-window tiles per network call (default 1 = nnU-Net behaviour). 2-4 can be "
+        help="without --streaming: run N sliding-window tiles per network call (default 1 = nnU-Net behaviour). 2-4 can be "
         "faster on large GPUs and needs more GPU memory; results may differ from BOA in rare voxels "
         "because GPU kernels for other batch sizes round differently",
     )  # fmt: skip
@@ -239,7 +241,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="unload each network after use (less GPU memory, slower)")
     g.add_argument("--no-download", action="store_true", help="fail instead of downloading missing weights")
     g.add_argument("--no-fast-export", action="store_true",
-                   help="with --no-streaming: use nnU-Net's own CPU argmax instead of the (identical, faster) GPU argmax")
+                   help="without --streaming: use nnU-Net's own CPU argmax instead of the (identical, faster) GPU argmax")
     r.set_defaults(func=_run)
 
     # ------------------------------------------------------------- download

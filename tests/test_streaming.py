@@ -69,8 +69,8 @@ def _fp64_reference(pool, task_id, img, folds):
 def test_streaming_matches_exact_path(weights, spacing):
     img = _img(spacing)
     exact = ModelPool("cpu", weights, streaming=False).predict(291, img, folds=(0,), step_size=0.5)
-    stream = ModelPool("cpu", weights).predict(291, img, folds=(0,), step_size=0.5)
-    stream32 = ModelPool("cpu", weights, fp32_ring=True).predict(291, img, folds=(0,), step_size=0.5)
+    stream = ModelPool("cpu", weights, streaming=True).predict(291, img, folds=(0,), step_size=0.5)
+    stream32 = ModelPool("cpu", weights, streaming=True, fp32_ring=True).predict(291, img, folds=(0,), step_size=0.5)
     assert stream.shape == exact.shape == img.shape and stream.dtype == np.uint8
     assert np.mean(stream != exact) < 0.005
     # The differences are rounding, not errors: both streaming variants are closer to exact
@@ -82,14 +82,14 @@ def test_streaming_matches_exact_path(weights, spacing):
 def test_streaming_fold_ensemble(weights):
     img = _img((1.5, 1.5, 5.0))
     exact = ModelPool("cpu", weights, streaming=False).predict(542, img, folds=(0, 1, 2), step_size=0.5)
-    stream = ModelPool("cpu", weights).predict(542, img, folds=(0, 1, 2), step_size=0.5)
+    stream = ModelPool("cpu", weights, streaming=True).predict(542, img, folds=(0, 1, 2), step_size=0.5)
     assert np.mean(stream != exact) < 0.005
 
 
 def test_export_folds_after_streaming(weights):
     """--export-folds takes the exact path; it must work on a predictor already used for streaming."""
     img = _img((1.5, 1.5, 5.0))
-    pool = ModelPool("cpu", weights)
+    pool = ModelPool("cpu", weights, streaming=True)
     pool.predict(542, img, folds=(0, 1, 2), step_size=0.5)  # detaches the output layer (feature ring)
     seg, per_fold = pool.predict(542, img, folds=(0, 1, 2), step_size=0.5, return_folds=True)
     ref_seg, ref_folds = ModelPool("cpu", weights, streaming=False).predict(
@@ -104,7 +104,7 @@ def test_export_folds_after_streaming(weights):
 
 def test_shared_preprocessing_with_streaming(weights):
     img = _img((1.5, 1.5, 1.5))
-    pool = ModelPool("cpu", weights)
+    pool = ModelPool("cpu", weights, streaming=True)
     plain = pool.predict(291, img, folds=(0,), step_size=0.5)
     shared = [pool.predict(291, img, folds=(0,), step_size=0.5, shared_input=True) for _ in range(2)]
     for s in shared:
@@ -115,7 +115,7 @@ def test_falls_back_without_streaming(weights, monkeypatch):
     import boa_light.predictor as predictor
 
     monkeypatch.setattr(predictor, "streaming_available", lambda: False)
-    pool = ModelPool("cpu", weights)
+    pool = ModelPool("cpu", weights, streaming=True)
     assert not pool.streaming
     exact = ModelPool("cpu", weights, streaming=False).predict(291, _img((1.5,) * 3), folds=(0,), step_size=0.5)
     np.testing.assert_array_equal(pool.predict(291, _img((1.5,) * 3), folds=(0,), step_size=0.5), exact)
@@ -142,8 +142,8 @@ def test_total_single_labels_mapped_by_name(single_weights):
 
     root, names = single_weights
     img = _img((1.2, 1.2, 2.5))  # not the model spacing: nnU-Net resamples, streaming resamples back
-    seg = ModelPool("cpu", root).predict(839, img, folds=(0,), step_size=0.8)
-    pool_raw = ModelPool("cpu", root)
+    seg = ModelPool("cpu", root, streaming=True).predict(839, img, folds=(0,), step_size=0.8)
+    pool_raw = ModelPool("cpu", root, streaming=True)
     pool_raw.get(839, (0,), 0.8).boa_light_lut = None  # the network's own label ids
     inv = {n: i for i, n in class_map["total"].items()}
     expected = np.zeros(256, dtype=np.uint8)
@@ -193,3 +193,15 @@ def test_import_weights_zip(single_weights, tmp_path):
     with pytest.raises(RuntimeError, match="import-weights"):
         weights.download(839, tmp_path / "empty")
     shutil.rmtree(target)
+
+
+def test_streaming_is_opt_in(weights):
+    from boa_light.cli import build_parser
+    from boa_light.pipeline import Options
+
+    assert not Options().streaming
+    assert not ModelPool("cpu", weights).streaming
+    args = build_parser().parse_args(["run", "in.nii.gz", "out"])
+    assert not args.streaming
+    assert build_parser().parse_args(["run", "in.nii.gz", "out", "--streaming"]).streaming
+    build_parser().parse_args(["run", "in.nii.gz", "out", "--no-streaming"])  # still accepted (old default)

@@ -101,7 +101,7 @@ class ModelPool:
         keep_loaded: bool = True,
         tile_batch: int = 1,
         share_preprocessing: bool = True,
-        streaming: bool = True,
+        streaming: bool = False,
         fp32_ring: bool = False,
     ):
         import torch
@@ -118,7 +118,7 @@ class ModelPool:
                 "See INSTALL.md to install nnU-Net 2.9.", _nnunet_version()
             )  # fmt: skip
         if self.streaming and self.tile_batch > 1:
-            logger.warning("--tile-batch only applies with --no-streaming; ignoring it.")
+            logger.warning("--tile-batch does not apply with --streaming; ignoring it.")
         self.ring_dtype = torch.float32 if fp32_ring else torch.half
         self._predictors: dict[tuple, object] = {}
         self._lock = threading.Lock()

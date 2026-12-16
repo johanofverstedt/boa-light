@@ -49,7 +49,8 @@ class Options:
     progress: bool = True  # print progress messages to stderr
     export_folds: bool = False  # also save the label map of every fold of ensemble models
     tile_batch: int = 1  # >1: several sliding-window tiles per forward pass (opt-in, ~identical; no streaming)
-    streaming: bool = True  # nnU-Net's streaming inference (less memory; boundary-level rounding differences)
+    streaming: bool = False  # nnU-Net's streaming inference (less memory; boundary-level rounding differences);
+    # always on with total_single
     fp32_ring: bool = False  # streaming: accumulate in float32 instead of float16 (closer to the exact path)
     resample_threads: int | None = None  # threads for (bit-identical) parallel resampling; None = all CPUs
     download: bool = True
@@ -196,7 +197,7 @@ def analyze(
             with _Timer(stats, "download_weights"):
                 weights.ensure(ids, opt.weights_root)
         pool = ModelPool(opt.device, opt.weights_root, keep_loaded=opt.keep_models_loaded, tile_batch=opt.tile_batch,
-                         streaming=opt.streaming, fp32_ring=opt.fp32_ring)
+                         streaming=opt.streaming or opt.total_single, fp32_ring=opt.fp32_ring)
         pool.fast_export = opt.fast_export
         predict_fn = pool.predict
         stats["device"] = str(pool.device)
